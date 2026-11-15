@@ -42,7 +42,12 @@ case "$KIND" in
     "$PY" -I -c 'import json,base64,sys
 d=json.load(open(sys.argv[1],encoding="utf-8")); print(json.loads(base64.b64decode(d["payload"]))["predicate"]["pubkey_hex"])' "$F" > "$TMP" 2>/dev/null \
       || { echo "FAIL: no public key in predicate" >&2; exit 2; }
-    "$PY" "$HERE/attest_verify.py" "$F" --key "$(cat "$TMP" | tr -d '\r\n')" --expect-keyid "$PIN" --check-subjects "$(dirname "$F")" || exit $?
+    "$PY" "$HERE/attest_verify.py" "$F" --key "$(cat "$TMP" | tr -d '\r\n')" --expect-keyid "$PIN" --check-subjects "$(dirname "$F")" 2>&1 | tee "$TMP.out"; VRC=${PIPESTATUS[0]}
+    if [ $VRC -ne 0 ]; then
+      grep -q "does not match pin" "$TMP.out" && echo "hint: this file is signed by a key other than the pinned maintainer key. For your own run, pass the full keyid printed when the file was written: bash silent/verify.sh FILE KEYID" >&2
+      rm -f "$TMP.out"; exit $VRC
+    fi
+    rm -f "$TMP.out"
     "$PY" -I "$HERE/mode_check.py" "$F" "${MODEARG[@]}" || exit $?
     echo "OK" ;;
   *) echo "FAIL: not an attestation" >&2; exit 2 ;;

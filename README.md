@@ -51,11 +51,12 @@
 
 ```bash
 git clone https://github.com/ripplarity/stillherd.git && cd stillherd
+bash stillherd watch --install-deps                # checks python3 and mitmproxy; prints (never runs) the install commands for your OS
+bash stillherd watch curl -s https://example.com   # blocks nothing: host table, watch.requests.jsonl, signed watch.attestation.dsse.json (tests/test_watch.sh)
 bash install.sh /path/to/your/project              # hooks + the stillherd CLI into .claude/
 /path/to/your/project/.claude/bin/stillherd status # leases, ledger, orphans, claims on one screen
 /path/to/your/project/.claude/bin/stillherd today  # the day: processes, hosts, bytes out, claims; writes ~/.stillherd/days/<date>.dsse.json (tests/test_today.sh) (the day predicateType is listed in attest-spec 1.4: verify.sh prints VALID-SIGNATURE, VALID and exits 0)
 STILLHERD_REPO=$PWD bash stillherd audit opencode --from RUN1.jsonl RUN2.jsonl  # default vs opt-out egress per host (tests/test_audit.sh)
-bash stillherd watch curl -s https://example.com   # blocks nothing: host table, watch.requests.jsonl, signed watch.attestation.dsse.json (tests/test_watch.sh)
 
 # run any agent command with only localhost allowed, and get a signed attestation
 OLLAMA_API_BASE=http://127.0.0.1:11434 bash silent/silent.sh \
@@ -63,7 +64,7 @@ OLLAMA_API_BASE=http://127.0.0.1:11434 bash silent/silent.sh \
 bash silent/verify.sh attestation.dsse.json        # OK, or which check failed (signature, keyid pin, log hash)
 ```
 
-You need bash, python3 and git. `silent.sh` also needs `mitmdump` on PATH (`uv tool install mitmproxy`, or `pip install --user mitmproxy`); `egress/run_tool.sh` installs it the same way if it's missing. Docker is needed only for `selfhost/` and `exitkits/`.
+You need bash, python3 and git. `silent.sh` also needs `mitmdump` on PATH (`bash stillherd watch --install-deps` prints the install line for your OS); `egress/run_tool.sh` installs it the same way if it's missing. Docker is needed only for `selfhost/` and `exitkits/`.
 
 ## 2. What you get
 

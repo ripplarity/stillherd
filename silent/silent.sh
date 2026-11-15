@@ -7,13 +7,28 @@
 set -u
 MODE="${SILENT_MODE-silent}"
 case "$MODE" in silent|observe) ;; *) echo "SILENT_MODE must be silent or observe, got '$MODE'" >&2; exit 2 ;; esac
+case "${1:-}" in
+  --install-deps|--check)
+    export PATH="$HOME/.stillherd-venv/bin:$HOME/.local/bin:$PATH"
+    case "$0" in */*) _d="${0%/*}" ;; *) _d=. ;; esac
+    . "$_d/deps.sh"; echo "stillherd dependency check ($(stillherd_os)); install commands are only printed, nothing is run:"
+    stillherd_preflight report; exit $? ;;
+esac
 [ $# -ge 1 ] || { echo "usage: $([ "$MODE" = observe ] && echo watch || echo silent).sh <cmd...>" >&2; exit 2; }
-HERE="$(cd "$(dirname "$0")" && pwd)"
-export PATH="$HOME/.local/bin:$PATH"
-PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
-command -v mitmdump >/dev/null 2>&1 || { echo "mitmdump not found (uv tool install mitmproxy)" >&2; exit 1; }
+case "$0" in */*) _d="${0%/*}" ;; *) _d=. ;; esac
+HERE="$(cd "$_d" && pwd)"  # no dirname: still works when PATH is stripped
+export PATH="$HOME/.stillherd-venv/bin:$HOME/.local/bin:$PATH"
+. "$HERE/deps.sh"
+stillherd_preflight quiet || { echo "Run 'bash stillherd watch --install-deps' to see every install command for this machine (it only prints them)." >&2; exit 1; }
+PY="$SH_PY"
 command -v "$1" >/dev/null 2>&1 || [ -x "$1" ] || { echo "command not found: $1" >&2; exit 127; }
 OUT="${SILENT_OUT:-$PWD}"; PORT="${SILENT_PORT:-8090}"
+[ -d "$OUT" ] && [ -w "$OUT" ] || { echo "cannot write to $OUT: cd to a writable folder or set SILENT_OUT=/writable/dir" >&2; exit 1; }
+if [ "$MODE" = observe ] && [ -z "${SILENT_LOGNAME:-}" ] && [ -f "$OUT/.watch.pid" ] && kill -0 "$(cat "$OUT/.watch.pid" 2>/dev/null)" 2>/dev/null; then
+  SILENT_LOGNAME="watch.$$.requests.jsonl"; SILENT_ATTNAME="watch.$$.attestation.dsse.json"
+  echo "another watch is running in this folder; writing watch.$$.* instead" >&2
+fi
+[ "$MODE" = observe ] && echo $$ > "$OUT/.watch.pid"
 for _ in $(seq 1 50); do  # port busy: take the next free one (checked by binding, then released)
   "$PY" -I -c 'import socket,sys;s=socket.socket();s.bind(("127.0.0.1",int(sys.argv[1])))' "$PORT" 2>/dev/null && break
   [ -n "${SILENT_PORT_NOTE:-}" ] || echo "port $PORT busy, trying the next one" >&2; SILENT_PORT_NOTE=1; PORT=$((PORT+1))
@@ -33,16 +48,25 @@ env "${ADDON_ENV[@]}" \
   mitmdump --listen-host "${SILENT_LISTEN:-127.0.0.1}" --listen-port "$PORT" -q -s "$(native "$ADDON")" &
 MP=$!
 stop_proxy() {
+  [ "$MODE" = observe ] && [ "$(cat "$OUT/.watch.pid" 2>/dev/null)" = "$$" ] && rm -f "$OUT/.watch.pid"
   kill "$MP" 2>/dev/null
   command -v taskkill >/dev/null 2>&1 && taskkill //F //T //PID "$(cat /proc/$MP/winpid 2>/dev/null)" >/dev/null 2>&1
   true
 }
 trap stop_proxy EXIT
-for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/$PORT) 2>/dev/null && [ -f "$CA" ] && break; sleep 1; done
+READY=0
+for i in $(seq 1 30); do
+  kill -0 "$MP" 2>/dev/null || { echo "the local proxy (mitmdump) exited at startup; run 'mitmdump --listen-port $PORT' to see why" >&2; exit 1; }
+  (echo > /dev/tcp/127.0.0.1/$PORT) 2>/dev/null && [ -f "$CA" ] && { READY=1; break; }
+  sleep 1
+done
+[ $READY -eq 1 ] || { echo "the local proxy did not become ready on 127.0.0.1:$PORT within 30 s (CA file expected at $CA)" >&2; exit 1; }
+[ "$MODE" = observe ] && echo "watch: observing '$1' through 127.0.0.1:$PORT (nothing is blocked)" >&2
 export HTTP_PROXY="http://127.0.0.1:$PORT" HTTPS_PROXY="http://127.0.0.1:$PORT"
 export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" NO_PROXY="" no_proxy=""
 export NODE_EXTRA_CA_CERTS="$(native "$CA")" SSL_CERT_FILE="$(native "$CA")" REQUESTS_CA_BUNDLE="$(native "$CA")" CURL_CA_BUNDLE="$(native "$CA")"
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+trap ':' INT  # Ctrl-C stops the wrapped command; the table and attestation are still produced
 "$@"; RC=$?
 ENDED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 sleep 1

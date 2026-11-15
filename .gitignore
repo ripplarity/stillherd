@@ -12,3 +12,6 @@ build/
 *.egg-info
 watch.requests.jsonl
 watch.attestation.dsse.json
+watch.*.requests.jsonl
+watch.*.attestation.dsse.json
+.watch.pid

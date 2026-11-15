@@ -100,7 +100,8 @@ statement = {
     "predicate": predicate,
 }
 json.dump(make_envelope(statement, key), open(out, "w"), indent=2)
-_kid = hashlib.sha256(pub).hexdigest()[:16]
+_kidfull = hashlib.sha256(pub).hexdigest()
+_kid = _kidfull[:16]
 if mode == "observe":
     _req = sum(o["requests"] for o in observed)
     print(
@@ -111,3 +112,4 @@ else:
     print(
         f"attestation: {out} attempts={len(attempts)} external_bytes_sent={forwarded_external} keyid={_kid}"
     )
+print(f"check it with your own key: bash silent/verify.sh {os.path.basename(out)} {_kidfull}")

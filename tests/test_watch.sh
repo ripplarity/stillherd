@@ -145,9 +145,24 @@ p=json.load(open(sys.argv[1]))["predicate"]; a=p["external_attempts"]
 sys.exit(0 if a and a[0]["host"]=="example.com" and a[0]["path"]=="/a" and a[0].get("had_query") is True else 1)' "$T/sr/payload.json" && ok "A1 external_attempts carries the path without the query" || bad "A1 external_attempts: $(head -c 500 "$T/sr/payload.json")"
 else bad "A1 silent run wrote no attestation"; fi
 
+# S: stranger-facing preflight and first-run behaviour
+out="$(bash "$HERE/stillherd" watch --install-deps 2>&1)"; rc=$?
+[ $rc -eq 0 ] && printf '%s' "$out" | grep -q "ok:      mitmdump" && printf '%s' "$out" | grep -q "only printed, nothing is run" && ok "S --install-deps reports what is installed and runs nothing" || bad "S install-deps rc=$rc $out"
+out="$(env PATH=/usr/bin:/bin HOME=/nonexistent SILENT_MODE=observe "$BASH" "$HERE/silent/silent.sh" true 2>&1)"; rc=$?
+[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "missing: python3" && printf '%s' "$out" | grep -q "install:" && ok "S missing python3: names it and prints an install line" || { command -v python3 >/dev/null 2>&1 && [ -x /usr/bin/python3 ] && echo "info S: /usr/bin has python3 here; missing-python3 case not simulated" || bad "S missing python3 rc=$rc $out"; }
+out="$(SILENT_OUT=/nonexistent-dir-xyz bash "$HERE/stillherd" watch true 2>&1)"; rc=$?
+[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "cannot write to /nonexistent-dir-xyz" && ok "S unwritable output folder: clear message" || bad "S unwritable rc=$rc $out"
+# two runs at once in one folder: the second writes its own files and does not clobber the first
+mkdir -p "$T/two"
+( SILENT_OUT="$T/two" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" watch bash -c 'sleep 8' >/dev/null 2>&1 ) & FIRST=$!
+sleep 4
+out="$(SILENT_OUT="$T/two" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" watch true 2>&1)"
+wait $FIRST
+printf '%s' "$out" | grep -q "another watch is running in this folder" && ls "$T/two"/watch.*.requests.jsonl >/dev/null 2>&1 && [ -f "$T/two/watch.requests.jsonl" ] && ok "S two watches in one folder: second writes watch.<pid>.* files" || bad "S two runs: $out $(ls "$T/two")"
+
 # failure messages
 out="$(env PATH=/nonexistent HOME=/nonexistent SILENT_MODE=observe "$BASH" "$HERE/silent/silent.sh" true 2>&1)"; rc=$?
-[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "uv tool install mitmproxy" && ok "missing mitmdump: says how to install" || bad "mitmdump refusal rc=$rc $out"
+[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "missing: mitmdump" && printf '%s' "$out" | grep -q "install:" && ok "missing mitmdump: names the tool and gives an install line" || bad "mitmdump refusal rc=$rc $out"
 out="$(bash "$HERE/stillherd" watch no-such-command-xyz 2>&1)"; rc=$?
 [ $rc -eq 127 ] && printf '%s' "$out" | grep -q "command not found: no-such-command-xyz" && ok "unknown command: clear message, rc 127" || bad "unknown command rc=$rc $out"
 BUSY="$(freeport)"
