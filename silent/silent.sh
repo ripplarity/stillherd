@@ -35,10 +35,12 @@ if [ -z "${SILENT_LOGNAME:-}" ] && [ -f "$LOCK" ] && kill -0 "$(cat "$LOCK" 2>/d
   fi
 fi
 echo $$ > "$LOCK"
+PORT0=$PORT
 for _ in $(seq 1 50); do  # port busy: take the next free one (checked by binding, then released)
   "$PY" -I -c 'import socket,sys;s=socket.socket();s.bind(("127.0.0.1",int(sys.argv[1])))' "$PORT" 2>/dev/null && break
   [ -n "${SILENT_PORT_NOTE:-}" ] || echo "port $PORT busy, trying the next one" >&2; SILENT_PORT_NOTE=1; PORT=$((PORT+1))
 done
+"$PY" -I -c 'import socket,sys;s=socket.socket();s.bind(("127.0.0.1",int(sys.argv[1])))' "$PORT" 2>/dev/null || { echo "no free port from $PORT0 to $PORT: free one or set SILENT_PORT=<free port>" >&2; exit 1; }
 native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 if [ "$MODE" = observe ]; then
   LOG="$OUT/${SILENT_LOGNAME:-watch.requests.jsonl}"; ATT="$OUT/${SILENT_ATTNAME:-watch.attestation.dsse.json}"
@@ -71,25 +73,40 @@ done
 export HTTP_PROXY="http://127.0.0.1:$PORT" HTTPS_PROXY="http://127.0.0.1:$PORT"
 export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" NO_PROXY="" no_proxy=""
 export NODE_EXTRA_CA_CERTS="$(native "$CA")" SSL_CERT_FILE="$(native "$CA")" REQUESTS_CA_BUNDLE="$(native "$CA")" CURL_CA_BUNDLE="$(native "$CA")"
+# liveness: the proxy must be alive AND accepting for the whole run; a background sampler (my own pid only) marks the first failure
+DEADMARK="$OUT/.proxy-dead.$$"; rm -f "$DEADMARK"
+proxy_ok() { kill -0 "$MP" 2>/dev/null && (echo > /dev/tcp/127.0.0.1/$PORT) 2>/dev/null; }
+( while sleep 1; do proxy_ok || { : > "$DEADMARK"; exit 0; }; done ) &
+WP=$!
+export SILENT_PROXY_PID="$MP"  # exported so tests can stop the proxy mid-run
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 trap ':' INT  # Ctrl-C stops the wrapped command; the table and attestation are still produced
 "$@"; RC=$?
+proxy_ok || : > "$DEADMARK"   # checked immediately after the command returns, before teardown
+kill "$WP" 2>/dev/null
+DEAD=0; [ -f "$DEADMARK" ] && DEAD=1; rm -f "$DEADMARK"
 ENDED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 sleep 1
 stop_proxy
+export SILENT_PROXY_ALIVE=$([ $DEAD -eq 0 ] && echo 1 || echo 0)
+if [ $DEAD -eq 1 ]; then
+  echo >&2; echo "the local proxy stopped during the run: traffic after that point was neither blocked nor recorded (command exit code $RC)" >&2
+fi
 if [ "$MODE" = observe ]; then
-  echo; "$PY" "$HERE/../egress/watch_summary.py" "$(native "$LOG")"; echo
+  [ $DEAD -eq 1 ] || { echo; "$PY" "$HERE/../egress/watch_summary.py" "$(native "$LOG")"; echo; }
   AOUT="$(SILENT_MODE=observe "$PY" "$HERE/attest.py" "$(native "$LOG")" "$(native "$ATT")" "$STARTED" "$ENDED" "$RC" "$ALLOW" -- "$@")" \
     || echo "watch: attestation not written (see the error above; if python 'cryptography' is missing: bash stillherd watch --install-deps). The log and table above are still valid." >&2
   printf '%s\n' "$AOUT" | grep -v '^full keyid:'
   KID="$(printf '%s\n' "$AOUT" | sed -n 's/^full keyid: //p')"
   [ -n "$KID" ] && printf 'check:  bash %q %q %s\n' "$HERE/verify.sh" "$ATT" "$KID"
   echo "log:    $LOG"
+  [ $DEAD -eq 1 ] && exit 9
   exit $RC
 fi
-echo; "$PY" "$HERE/block_summary.py" "$(native "$LOG")" "$RC" "$ALLOW"; echo
+[ $DEAD -eq 1 ] || { echo; "$PY" "$HERE/block_summary.py" "$(native "$LOG")" "$RC" "$ALLOW"; echo; }
 AOUT="$("$PY" "$HERE/attest.py" "$(native "$LOG")" "$(native "$ATT")" "$STARTED" "$ENDED" "$RC" "$ALLOW" -- "$@")" || exit 1
 printf '%s\n' "$AOUT" | grep -v '^full keyid:'
 KID="$(printf '%s\n' "$AOUT" | sed -n 's/^full keyid: //p')"
 [ -n "$KID" ] && printf 'check:  bash %q %q %s\n' "$HERE/verify.sh" "$ATT" "$KID"
+[ $DEAD -eq 1 ] && exit 9
 exit $RC

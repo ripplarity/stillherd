@@ -92,6 +92,8 @@ predicate["argc"] = len(_argv)
 if os.environ.get("SILENT_KEEP_ARGV") == "1":
     predicate["cmd"] = cmd
     predicate["argv_recorded"] = True
+if os.environ.get("SILENT_PROXY_ALIVE") in ("0", "1"):
+    predicate["proxy_alive_whole_run"] = os.environ["SILENT_PROXY_ALIVE"] == "1"
 statement = {
     "_type": "https://in-toto.io/Statement/v1",
     "subject": [

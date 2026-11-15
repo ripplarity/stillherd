@@ -33,5 +33,9 @@ if ($args.Count -gt 0 -and $args[0] -eq 'block') {
     if ($i -lt $args.Count) { if ([string]$args[$i] -ne '--') { $o += '--' }; $o += $args[$i..($args.Count - 1)] }  # -File keeps '--', interactive use drops it
     $args = $o
 }
-& $bash $script @args
+# Arguments travel as base64 JSON in an environment variable: native-argument quoting differs between Windows PowerShell 5.1
+# and 7 and mangles embedded double quotes and empty strings; this does not.
+$json = ConvertTo-Json -InputObject @($args | ForEach-Object { [string]$_ }) -Compress
+$env:STILLHERD_ARGS_B64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+& $bash $script
 exit $LASTEXITCODE

@@ -143,6 +143,16 @@ def main(a):
     print(label)
     if pred.get("mode") != "observe" and isinstance(pred.get("allowlist"), list):
         print("allowed: " + ", ".join(str(h) for h in pred["allowlist"]))
+    if "proxy_alive_whole_run" in pred and not isinstance(pred["proxy_alive_whole_run"], bool):
+        rc, err = 4, "FAIL: proxy_alive_whole_run must be a boolean"
+    elif pred.get("proxy_alive_whole_run") is False:
+        print("warning: the local proxy stopped during the run: traffic after that point was neither blocked nor recorded")
+        if req and rc == 0:
+            rc, err = 8, "FAIL: --require-mode " + req + " not met: the proxy was not alive for the whole run"
+    elif pred.get("proxy_alive_whole_run") is True:
+        print("proxy liveness: alive for the whole run")
+    elif ptype is None or ptype == SILENT_TYPE:
+        print("proxy liveness: not recorded")
     if "proxy_saw_traffic" in pred and not isinstance(pred["proxy_saw_traffic"], bool):
         rc, err = 4, "FAIL: proxy_saw_traffic must be a boolean"
     if pred.get("argv_recorded") is True or (isinstance(pred.get("cmd"), list) and len(pred["cmd"]) > 1):

@@ -2,6 +2,11 @@
 # stillherd: one-screen status. Usage: stillherd status | today | timeline | explain | audit <tool>
 HOOKS="$(cd "$(dirname "$0")/../hooks" 2>/dev/null && pwd)"
 PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
+if [ -n "${STILLHERD_ARGS_B64:-}" ]; then  # stillherd.ps1 passes the arguments as base64 JSON so quotes survive any PowerShell
+  _a=(); while IFS= read -r -d '' _x; do _a+=("$_x"); done < <("$PY" -c 'import base64,json,os,sys
+for a in json.loads(base64.b64decode(os.environ["STILLHERD_ARGS_B64"])): sys.stdout.buffer.write(a.encode("utf-8") + bytes([0]))')
+  set -- ${_a[@]+"${_a[@]}"}; unset STILLHERD_ARGS_B64
+fi
 section() {  # title, script, args...
   local title="$1" script="$2"; shift 2
   echo "== $title"
