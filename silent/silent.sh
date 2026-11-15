@@ -24,11 +24,17 @@ PY="$SH_PY"
 command -v "$1" >/dev/null 2>&1 || [ -x "$1" ] || { echo "command not found: $1" >&2; exit 127; }
 OUT="${SILENT_OUT:-$PWD}"; PORT="${SILENT_PORT:-8090}"
 [ -d "$OUT" ] && [ -w "$OUT" ] || { echo "cannot write to $OUT: cd to a writable folder or set SILENT_OUT=/writable/dir" >&2; exit 1; }
-if [ "$MODE" = observe ] && [ -z "${SILENT_LOGNAME:-}" ] && [ -f "$OUT/.watch.pid" ] && kill -0 "$(cat "$OUT/.watch.pid" 2>/dev/null)" 2>/dev/null; then
-  SILENT_LOGNAME="watch.$$.requests.jsonl"; SILENT_ATTNAME="watch.$$.attestation.dsse.json"
-  echo "another watch is running in this folder; writing watch.$$.* instead" >&2
+LOCK="$OUT/.$([ "$MODE" = observe ] && echo watch || echo silent).pid"
+if [ -z "${SILENT_LOGNAME:-}" ] && [ -f "$LOCK" ] && kill -0 "$(cat "$LOCK" 2>/dev/null)" 2>/dev/null; then
+  if [ "$MODE" = observe ]; then
+    SILENT_LOGNAME="watch.$$.requests.jsonl"; SILENT_ATTNAME="watch.$$.attestation.dsse.json"
+    echo "another watch is running in this folder; writing watch.$$.* instead" >&2
+  else
+    SILENT_LOGNAME="silent.$$.log.jsonl"; SILENT_ATTNAME="attestation.$$.dsse.json"
+    echo "another silent run is running in this folder; writing silent.$$.* instead" >&2
+  fi
 fi
-[ "$MODE" = observe ] && echo $$ > "$OUT/.watch.pid"
+echo $$ > "$LOCK"
 for _ in $(seq 1 50); do  # port busy: take the next free one (checked by binding, then released)
   "$PY" -I -c 'import socket,sys;s=socket.socket();s.bind(("127.0.0.1",int(sys.argv[1])))' "$PORT" 2>/dev/null && break
   [ -n "${SILENT_PORT_NOTE:-}" ] || echo "port $PORT busy, trying the next one" >&2; SILENT_PORT_NOTE=1; PORT=$((PORT+1))
@@ -48,7 +54,7 @@ env "${ADDON_ENV[@]}" \
   mitmdump --listen-host "${SILENT_LISTEN:-127.0.0.1}" --listen-port "$PORT" -q -s "$(native "$ADDON")" &
 MP=$!
 stop_proxy() {
-  [ "$MODE" = observe ] && [ "$(cat "$OUT/.watch.pid" 2>/dev/null)" = "$$" ] && rm -f "$OUT/.watch.pid"
+  [ "$(cat "$LOCK" 2>/dev/null)" = "$$" ] && rm -f "$LOCK"
   kill "$MP" 2>/dev/null
   command -v taskkill >/dev/null 2>&1 && taskkill //F //T //PID "$(cat /proc/$MP/winpid 2>/dev/null)" >/dev/null 2>&1
   true

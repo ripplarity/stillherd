@@ -25,7 +25,8 @@ case "$o" in *INVALID*) bad "(a) INVALID text went to stdout: $o" ;; *) printf '
 # (b) python cryptography is required in block/silent mode, before the command runs (optional only for watch)
 mkdir -p "$T/fakebin"; REAL="$(command -v "$PY")"
 printf '#!/usr/bin/env bash\ncase "$*" in *"import cryptography"*) exit 1 ;; esac\nexec "%s" "$@"\n' "$REAL" > "$T/fakebin/python3"; chmod +x "$T/fakebin/python3"
-rm -f "$T/ran"; out="$(PATH="$T/fakebin:$PATH" SILENT_OUT="$T" bash "$HERE/silent/silent.sh" touch "$T/ran" 2>&1)"; rc=$?
+MD="$(dirname "$(command -v mitmdump)")"; mkdir -p "$T/fh"
+rm -f "$T/ran"; out="$(HOME="$T/fh" PATH="$T/fakebin:$MD:$PATH" SILENT_OUT="$T" bash "$HERE/silent/silent.sh" touch "$T/ran" 2>&1)"; rc=$?
 [ $rc -eq 1 ] && [ ! -f "$T/ran" ] && printf '%s' "$out" | grep -q "cryptography.*required" && printf '%s' "$out" | grep -q "install:" && ok "(b) silent mode: missing cryptography refused before the command runs, install line printed" || bad "(b) rc=$rc ran=$([ -f "$T/ran" ] && echo yes || echo no) $out"
 ( . "$HERE/silent/deps.sh"; PATH="$T/fakebin:$PATH" SILENT_MODE=observe stillherd_preflight quiet 2>/dev/null ) && ok "(b) watch mode: missing cryptography is only a warning" || bad "(b) observe preflight failed"
 # (c) the printed check line survives a double quote, dollar and backtick in the path
@@ -127,7 +128,7 @@ expect() { [ "$(code "$1")" = "$2" ] && ok "bypass attempt $1: HTTP $2" || bad "
 expect allowed_port 200
 expect port_mismatch 403
 expect upper_localhost 200
-expect trailing_dot 200
+[ "$(code trailing_dot)" != "403" ] && [ -n "$(code trailing_dot)" ] && ok "bypass attempt trailing_dot: not refused (the name resolves differently per OS, so 200 or 502)" || bad "trailing_dot: $(code trailing_dot)"
 expect other_loopback 403
 expect ip_of_name 403
 expect userinfo_refused 403
@@ -149,5 +150,72 @@ rowhas "evil-reqline.test" blocked && ok "request-line host with an allowed Host
 rowhas "redirect-target.test" blocked && rowhas "127.0.0.1" allowed && ok "redirect from an allowed host to a refused host: the second hop is refused" || bad "redirect rows"
 rowhas "sub.example-wild.test" allowed && ok "wildcard star-dot-domain allows a subdomain" || bad "wildcard subdomain row"
 grep -q '"host": "93.184.216.34".*"action": "allowed"\|"action": "allowed".*"host": "93.184.216.34"' "$LOGF" && bad "IP literal was allowed" || ok "no allowed row for the IP literal of a name"
+
+# ---- output, signed allowlist, verify ----------------------------------------------------------------------------
+BO="$T/block.out"
+grep -q "^allowed hosts (requests):" "$BO" && grep -q "^refused hosts (attempts):" "$BO" && grep -q "^request bytes sent to non-local hosts: 0" "$BO" && ok "end-of-run summary lists allowed hosts, refused hosts and bytes to non-local hosts" || bad "summary missing: $(head -c 600 "$BO")"
+grep -q "refused hosts may be why the command failed; to allow one: --allow HOST" "$BO" && ok "failed command with refused hosts: one hint line" || bad "failed-command hint missing"
+"$PY" -I -c 'import sys
+lines=open(sys.argv[1],encoding="utf-8").read().split("\n")
+i=next(k for k,l in enumerate(lines) if l.startswith("allowed hosts"))
+j=next(k for k,l in enumerate(lines) if l.startswith("refused hosts may be"))
+bad=[l for l in lines[i:j+1] if len(l)>80]
+sys.exit(1 if bad else 0)' "$BO" && ok "summary fits in 80 columns" || bad "summary line longer than 80 columns"
+CHK="$(sed -n 's/^check:  //p' "$BO")"
+[ -n "$CHK" ] && vout="$(eval "$CHK --require-mode silent" 2>&1)" ; vrc=$?
+printf '%s' "$vout" | grep -q "^allowed: .*api.example.com" && printf '%s' "$vout" | grep -q "127.0.0.1" && printf '%s' "$vout" | grep -q "\*.example.org" && printf '%s' "$vout" | grep -q "127.0.0.1:$PA" && ok "verify prints the enforced allowlist (defaults, --allow, --allow-file)" || bad "allowed line: $vout"
+printf '%s' "$vout" | grep -q "^OK" && ok "block attestation verifies with --require-mode silent" || bad "block verify rc=$vrc: $vout"
+dec "$T/o/attestation.dsse.json" > "$T/o/payload.json"
+"$PY" -I -c 'import json,sys
+p=json.load(open(sys.argv[1]))["predicate"]
+a=p["allowlist"]
+need=["127.0.0.1","::1","localhost","*.example-wild.test","port-test.test:8080","api.example.com","*.example.org","host.test:8443",sys.argv[2]]
+sys.exit(0 if all(x in a for x in need) and p["proxy_saw_traffic"] is True and p["mode"]=="silent" else 1)' "$T/o/payload.json" "127.0.0.1:$PA" && ok "signed allowlist equals what was enforced (canonical entries) and proxy_saw_traffic is true" || bad "payload allowlist: $(head -c 500 "$T/o/payload.json")"
+bash "$HERE/stillherd" verify "$T/o/attestation.dsse.json" "$(keyid "$T/o/attestation.dsse.json")" 2>&1 | grep -q "^OK" && ok "stillherd verify wraps verify.sh" || bad "stillherd verify"
+
+# ---- a command that ignores the proxy: must not read as 'nothing was sent' ------------------------------------------
+mkdir -p "$T/ig"
+SILENT_OUT="$T/ig" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" block -- "$PY" -c 'import urllib.request as u; print("status", u.build_opener(u.ProxyHandler({})).open("http://127.0.0.1:%s/ok" % __import__("sys").argv[1], timeout=8).status)' "$PA" > "$T/ig.out" 2>&1
+grep -q "no traffic reached the proxy: the command may ignore proxy settings" "$T/ig.out" && grep -q "NOT 'nothing was sent'" "$T/ig.out" && ok "ignoring the proxy: block prints the not-seen warning" || bad "ignore warning: $(head -c 500 "$T/ig.out")"
+dec "$T/ig/attestation.dsse.json" | "$PY" -I -c 'import json,sys;p=json.loads(sys.stdin.read())["predicate"];sys.exit(0 if p["proxy_saw_traffic"] is False else 1)' && ok "silent attestation records proxy_saw_traffic false" || bad "proxy_saw_traffic not false"
+bash "$HERE/silent/verify.sh" "$T/ig/attestation.dsse.json" "$(keyid "$T/ig/attestation.dsse.json")" 2>&1 | grep -q "^OK" && ok "that attestation still verifies (a record, with the warning flag set)" || bad "ignore attestation verify"
+
+# ---- Ctrl-C: the wrapped command stops, the summary and the signed file are still produced ----------------------------
+mkdir -p "$T/cc"
+"$PY" -I - "$HERE" "$T/cc" "$(freeport)" > "$T/cc.out" 2>&1 <<'EOF'
+import os, signal, subprocess, sys, time
+here, out, port = sys.argv[1:4]
+env = dict(os.environ, SILENT_OUT=out, SILENT_PORT=port)
+p = subprocess.Popen(["bash", here + "/stillherd", "block", "--", "sleep", "30"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, start_new_session=(os.name != "nt"), creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0))
+time.sleep(8)
+if os.name == "nt":
+    print("SKIP-NT"); p.kill(); sys.exit(0)
+os.killpg(p.pid, signal.SIGINT)
+try:
+    o = p.communicate(timeout=25)[0]
+except Exception as e:
+    os.killpg(p.pid, signal.SIGKILL); o = "HUNG %r" % e
+print(o[-700:]); print("rc", p.returncode)
+EOF
+if grep -q "SKIP-NT" "$T/cc.out"; then skip=$((skip+1)); echo "skip: Ctrl-C needs POSIX process groups (real run: stranger rounds on Linux); NOT counted as passed"
+else grep -q "^rc 130" "$T/cc.out" && grep -q "request bytes sent to non-local hosts\|no traffic reached the proxy" "$T/cc.out" && [ -f "$T/cc/attestation.dsse.json" ] && ok "Ctrl-C: rc 130, summary printed, signed file written" || bad "ctrl-c: $(tail -c 500 "$T/cc.out")"; fi
+
+# ---- two block runs at once in one folder ---------------------------------------------------------------------------
+mkdir -p "$T/two"
+( SILENT_OUT="$T/two" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" block -- sleep 9 >/dev/null 2>&1 ) & FIRST=$!
+sleep 5
+out="$(SILENT_OUT="$T/two" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" block -- true 2>&1)"
+wait $FIRST
+printf '%s' "$out" | grep -q "another silent run is running in this folder" && ls "$T/two"/silent.*.log.jsonl >/dev/null 2>&1 && ls "$T/two"/attestation.*.dsse.json >/dev/null 2>&1 && [ -f "$T/two/attestation.dsse.json" ] && ok "two block runs in one folder: the second writes its own files" || bad "two runs: $out $(ls "$T/two")"
+for f in "$T/two"/attestation*.dsse.json; do bash "$HERE/silent/verify.sh" "$f" "$(keyid "$f")" 2>&1 | grep -q "^OK" || bad "two runs: $f does not verify"; done
+
+# ---- PowerShell entry point: block, with PowerShell swallowing the first -- -----------------------------------------
+if command -v powershell.exe >/dev/null 2>&1 && [ -f "$HERE/stillherd.ps1" ]; then
+  PSW="$(cygpath -w "$HERE/stillherd.ps1" 2>/dev/null || echo "$HERE/stillherd.ps1")"; mkdir -p "$T/ps"; printf "exit 4
+" > "$T/exit4.sh"
+  SILENT_OUT="$T/ps" SILENT_PORT="$(freeport)" powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSW" block --allow api.example.com -- bash "$(cygpath -m "$T/exit4.sh" 2>/dev/null || echo "$T/exit4.sh")" >/dev/null 2>&1; prc=$?
+  [ $prc -eq 4 ] && [ -f "$T/ps/attestation.dsse.json" ] && ok "stillherd.ps1 block: allowlist options, -- handling and exit code (4) pass through" || bad "ps1 block rc=$prc $(ls "$T/ps")"
+  "$PY" -I -c 'import json,base64,sys;p=json.loads(base64.b64decode(json.load(open(sys.argv[1]))["payload"]))["predicate"];sys.exit(0 if "api.example.com" in p["allowlist"] else 1)' "$T/ps/attestation.dsse.json" && ok "stillherd.ps1 block: --allow reached the signed allowlist" || bad "ps1 allowlist"
+else skip=$((skip+1)); echo "skip: no powershell.exe (stillherd.ps1 block not run); NOT counted as passed"; fi
 
 echo "$pass passed, $fail failed, $skip skipped"; [ $fail -eq 0 ]

@@ -20,5 +20,18 @@ if (-not $bash) {
 }
 $script = (Join-Path $PSScriptRoot 'stillherd') -replace '\\', '/'
 if ($args.Count -eq 0) { $args = @('status') }
+# PowerShell removes the first '--' from the arguments of a script, so for 'block' put it back in front of the command
+# (after any --allow / --allow-file options). In PowerShell the '--' is therefore optional.
+if ($args.Count -gt 0 -and $args[0] -eq 'block') {
+    $o = @('block'); $i = 1
+    while ($i -lt $args.Count) {
+        $a = [string]$args[$i]
+        if ($a -eq '--allow' -or $a -eq '--allow-file') { $o += $a; if ($i + 1 -lt $args.Count) { $o += $args[$i + 1] }; $i += 2 }
+        elseif ($a -like '--allow=*' -or $a -like '--allow-file=*' -or $a -eq '--install-deps' -or $a -eq '--check') { $o += $a; $i++ }
+        else { break }
+    }
+    if ($i -lt $args.Count) { if ([string]$args[$i] -ne '--') { $o += '--' }; $o += $args[$i..($args.Count - 1)] }  # -File keeps '--', interactive use drops it
+    $args = $o
+}
 & $bash $script @args
 exit $LASTEXITCODE

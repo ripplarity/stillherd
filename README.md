@@ -60,20 +60,20 @@ bash install.sh /path/to/your/project              # hooks + the stillherd CLI i
 /path/to/your/project/.claude/bin/stillherd today  # the day: processes, hosts, bytes out, claims; writes ~/.stillherd/days/<date>.dsse.json (tests/test_today.sh) (the day predicateType is listed in attest-spec 1.4: verify.sh prints VALID-SIGNATURE, VALID and exits 0)
 STILLHERD_REPO=$PWD bash stillherd audit opencode --from RUN1.jsonl RUN2.jsonl  # default vs opt-out egress per host (tests/test_audit.sh)
 
-# run any agent command with only localhost allowed, and get a signed attestation
-OLLAMA_API_BASE=http://127.0.0.1:11434 bash silent/silent.sh \
+# run a command with only localhost (plus the hosts you name) allowed; get a summary and a signed file
+OLLAMA_API_BASE=http://127.0.0.1:11434 bash stillherd block --allow api.example.com -- \
   aider --model ollama_chat/qwen2.5-coder:7b --message "say hi" --yes-always --no-git
-bash silent/verify.sh attestation.dsse.json        # OK, or which check failed (signature, keyid pin, log hash)
+bash stillherd verify attestation.dsse.json KEYID  # KEYID is printed by the run; prints the mode, the allowed hosts and OK
 ```
 
-You need bash, python3 and git. `silent.sh` also needs `mitmdump` on PATH (`bash stillherd watch --install-deps` prints the install line for your OS); `egress/run_tool.sh` installs it the same way if it's missing. Docker is needed only for `selfhost/` and `exitkits/`.
+You need bash, python3 and git. `stillherd watch` and `stillherd block` also need `mitmdump` on PATH (`block` also needs the python `cryptography` package, for the signed file) (`bash stillherd watch --install-deps` prints the install line for your OS); `egress/run_tool.sh` installs it the same way if it's missing. Docker is needed only for `selfhost/` and `exitkits/`.
 
 ## 2. What you get
 
 | | You run | You get |
 |---|---|---|
 | **Guardrails** | `install.sh` into any project that uses Claude Code hooks | Kill-tree, CPU and GPU leases, a stash ban, and claim receipts, all enforced by hooks on the default path. The CLI is `stillherd status`. |
-| **Silent runs** | `silent/silent.sh aider ...` (any agent, any model server) | Every host outside your local allowlist is refused and every attempt is logged. The run ends with an ed25519-signed attestation of the hosts contacted and the bytes sent. Of the command line, only the command name and argument count are recorded by default; request paths are kept without the query string, and path segments are still recorded. `SILENT_KEEP_ARGV=1` also records the command line as given, apart from bare path arguments (reduced to file names); it can contain secrets, and the file is marked. |
+| **Block runs** | `stillherd block [--allow HOST]... -- <cmd>` (any agent, any model server) | Every host outside loopback and the hosts you allow (name, name:port, `*.domain` for subdomains) is refused and every attempt is logged; a request is refused unless both its target and its Host header are allowed. The run ends with allowed and refused host counts, and the signed file lists the allowlist as enforced. The run ends with an ed25519-signed attestation of the hosts contacted and the bytes sent. Of the command line, only the command name and argument count are recorded by default; request paths are kept without the query string, and path segments are still recorded. `SILENT_KEEP_ARGV=1` also records the command line as given, apart from bare path arguments (reduced to file names); it can contain secrets, and the file is marked. |
 | **Watch runs** | `stillherd watch <cmd>` | The command runs normally. You get a table of external hosts (requests, bytes out, rule), a request log with no bodies, and a signed attestation marked mode observe. Only the command name and argument count are recorded, and query strings are dropped. |
 | **Receipts for leaving SaaS** | `selfhost/selfhost.sh postman`, `exitkits/postman-to-hoppscotch/kit.sh` | An open replacement boots, your data is imported, and the whole window is attested. |
 | **Egress tables** | `egress/run_tool.sh` | A reproducible record of what a named AI coding tool sends out during a fixed scripted session. |

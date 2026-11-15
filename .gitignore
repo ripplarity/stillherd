@@ -15,3 +15,8 @@ watch.attestation.dsse.json
 watch.*.requests.jsonl
 watch.*.attestation.dsse.json
 .watch.pid
+.silent.pid
+silent.*.log.jsonl
+attestation.*.dsse.json
+/silent.log.jsonl
+/attestation.dsse.json
