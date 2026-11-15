@@ -39,7 +39,7 @@ if [ "$MODE" = observe ]; then
   ALLOW=""; ADDON="$HERE/../egress/log_requests.py"; ADDON_ENV=("EGRESS_OUT=$(native "$LOG")" "EGRESS_TOOL=watch" "EGRESS_STRIP_QUERY=1")
 else
   LOG="$OUT/${SILENT_LOGNAME:-silent.log.jsonl}"; ATT="$OUT/${SILENT_ATTNAME:-attestation.dsse.json}"
-  ALLOW="127.0.0.1,localhost,::1${SILENT_ALLOW_EXTRA:+,$SILENT_ALLOW_EXTRA}"
+  ALLOW="$("$PY" -I "$HERE/allowlist.py" normalize-list "127.0.0.1,localhost,::1${SILENT_ALLOW_EXTRA:+,$SILENT_ALLOW_EXTRA}")" || exit 2
   ADDON="$HERE/block_addon.py"; ADDON_ENV=("SILENT_LOG=$(native "$LOG")" "SILENT_ALLOW=$ALLOW")
 fi
 : > "$LOG"
@@ -81,6 +81,7 @@ if [ "$MODE" = observe ]; then
   echo "log:    $LOG"
   exit $RC
 fi
+echo; "$PY" "$HERE/block_summary.py" "$(native "$LOG")" "$RC" "$ALLOW"; echo
 AOUT="$("$PY" "$HERE/attest.py" "$(native "$LOG")" "$(native "$ATT")" "$STARTED" "$ENDED" "$RC" "$ALLOW" -- "$@")" || exit 1
 printf '%s\n' "$AOUT" | grep -v '^full keyid:'
 KID="$(printf '%s\n' "$AOUT" | sed -n 's/^full keyid: //p')"

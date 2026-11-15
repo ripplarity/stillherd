@@ -10,7 +10,19 @@ section() {  # title, script, args...
   if [ $rc -ne 0 ] && [ -z "$out" ]; then echo "  (unavailable, rc=$rc)"; return 0; fi
   printf '%s\n' "$out" | head -n 12 | sed 's/^/  /'
 }
-case "${1:-status}" in
+case "${1:-}" in
+  ""|-h|--help|help)
+    cat <<'EOF'
+stillherd: see and stop what a command sends out
+  watch  <cmd...>      run it and show every external host (blocks nothing)
+  block  [--allow HOST]... [--allow-file FILE] -- <cmd...>
+                       run it with only localhost plus the hosts you allow
+  verify FILE [KEYID] [--require-mode silent|observe]
+                       check a signed file (also prints the mode and allowlist)
+other views: status | today | timeline | explain | audit   (try: stillherd status)
+missing tools? stillherd watch --install-deps  (prints the install commands)
+EOF
+    exit 0 ;;
   status)
     echo "stillherd status"
     section "CPU leases" cpu_lease.py status
@@ -33,12 +45,22 @@ case "${1:-status}" in
     A="${STILLHERD_REPO:-$D}/egress/audit.sh"
     [ -f "$A" ] || { echo "audit needs a stillherd repo checkout: set STILLHERD_REPO=/path/to/checkout" >&2; exit 1; }
     exec bash "$A" "$@" ;;
+  block)
+    shift; D="$(cd "$(dirname "$0")" && pwd)"
+    B="${STILLHERD_REPO:-$D}/silent/block.sh"
+    [ -f "$B" ] || { echo "block needs a stillherd repo checkout: set STILLHERD_REPO=/path/to/checkout" >&2; exit 1; }
+    exec bash "$B" "$@" ;;
+  verify)
+    shift; D="$(cd "$(dirname "$0")" && pwd)"
+    V="${STILLHERD_REPO:-$D}/silent/verify.sh"
+    [ -f "$V" ] || { echo "verify needs a stillherd repo checkout: set STILLHERD_REPO=/path/to/checkout" >&2; exit 1; }
+    exec bash "$V" "$@" ;;
   watch)
     shift; D="$(cd "$(dirname "$0")" && pwd)"
     W="${STILLHERD_REPO:-$D}/silent/watch.sh"
     [ -f "$W" ] || { echo "watch needs a stillherd repo checkout: set STILLHERD_REPO=/path/to/checkout" >&2; exit 1; }
     [ $# -ge 1 ] || { echo "usage: stillherd watch <cmd...>" >&2; exit 2; }
     exec bash "$W" "$@" ;;
-  *) echo "usage: stillherd status | today [YYYY-MM-DD] | timeline RUN_ID|--since UTC | explain RUN_ID | audit <claude|aider|opencode|goose> [--from RUN1 RUN2] | watch <cmd...>" >&2; exit 2 ;;
+  *) echo "usage: stillherd status | today [YYYY-MM-DD] | timeline RUN_ID|--since UTC | explain RUN_ID | audit <claude|aider|opencode|goose> [--from RUN1 RUN2] | watch <cmd...> | block [--allow HOST]... -- <cmd...> | verify FILE [KEYID]" >&2; exit 2 ;;
 esac
 exit 0

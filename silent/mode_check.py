@@ -21,7 +21,6 @@ OBSERVE_FIELDS = (
     "observed_external",
     "observed_bytes_out",
     "enforcement",
-    "proxy_saw_traffic",
 )
 SILENT_TYPES = {
     "allowlist": lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v),
@@ -142,6 +141,10 @@ def main(a):
     ptype, pred = load(path)
     rc, label, err = check(ptype, pred, req)
     print(label)
+    if pred.get("mode") != "observe" and isinstance(pred.get("allowlist"), list):
+        print("allowed: " + ", ".join(str(h) for h in pred["allowlist"]))
+    if "proxy_saw_traffic" in pred and not isinstance(pred["proxy_saw_traffic"], bool):
+        rc, err = 4, "FAIL: proxy_saw_traffic must be a boolean"
     if pred.get("argv_recorded") is True or (isinstance(pred.get("cmd"), list) and len(pred["cmd"]) > 1):
         print("note: full command line is recorded in this file")
     elif "argv_recorded" in pred:

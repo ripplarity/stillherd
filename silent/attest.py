@@ -41,10 +41,13 @@ else:
         for r in rows
         if r["action"] in ("blocked", "tls-failed")
     ]
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "egress"))
+    from rules import is_local
+
     forwarded_external = sum(
         r["bytes"]
         for r in rows
-        if r["action"] == "allowed" and r["host"].lower() not in allowset
+        if r["action"] == "allowed" and not is_local(r["host"])
     )
     blocked_bytes = sum(r["bytes"] for r in rows if r["action"] == "blocked")
 key = load_key()
@@ -77,6 +80,7 @@ if mode == "observe":
     predicate["proxy_saw_traffic"] = len(rows) > 0  # any request at all, loopback included
 else:
     predicate["allowlist"] = sorted(allowset)
+    predicate["proxy_saw_traffic"] = len(rows) > 0  # false: the command may have ignored the proxy
     predicate["external_attempts"] = attempts
     predicate["external_bytes_sent"] = forwarded_external
     predicate["blocked_request_bytes"] = blocked_bytes
