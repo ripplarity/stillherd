@@ -66,7 +66,12 @@ stillherd_preflight() { # $1=quiet|report ; sets SH_PY
   elif [ "$mode" = report ]; then echo "ok:      mitmdump"; fi
   if command -v "$SH_PY" >/dev/null 2>&1; then
     if ! "$SH_PY" -c 'import cryptography' >/dev/null 2>&1; then
-      echo "missing: python 'cryptography' package (optional for watch: without it the table and log are written but no attestation is signed)" >&2
+      if [ "${SILENT_MODE-silent}" = observe ]; then
+        echo "missing: python 'cryptography' package (optional for watch: without it the table and log are written but no attestation is signed)" >&2
+      else
+        echo "missing: python 'cryptography' package (required: without it no signed file can be written, so nothing is run)" >&2
+        missing=1
+      fi
       echo "  install: $(stillherd_hint cryptography)" >&2
     elif [ "$mode" = report ]; then echo "ok:      python cryptography (attestations will be signed)"; fi
   fi
