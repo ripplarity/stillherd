@@ -40,7 +40,7 @@ stillherd_hint() {
         macos) echo "brew install mitmproxy" ;;
         windows) echo "python -m pip install --user mitmproxy   (or the installer from https://mitmproxy.org/)" ;;
         ubuntu|debian|wsl) echo "sudo apt install python3-venv python3-cryptography && python3 -m venv --system-site-packages ~/.stillherd-venv && ~/.stillherd-venv/bin/pip install mitmproxy && export PATH=\"\$HOME/.stillherd-venv/bin:\$PATH\"" ;;
-        fedora) echo "sudo dnf install mitmproxy" ;;
+        fedora) echo "sudo dnf install python3-cryptography && python3 -m venv --system-site-packages ~/.stillherd-venv && ~/.stillherd-venv/bin/pip install mitmproxy && export PATH=\"\$HOME/.stillherd-venv/bin:\$PATH\"" ;;
         arch) echo "sudo pacman -S mitmproxy" ;;
         *) echo "python3 -m venv ~/.stillherd-venv && ~/.stillherd-venv/bin/pip install mitmproxy && export PATH=\"\$HOME/.stillherd-venv/bin:\$PATH\"   (or uv tool install mitmproxy)" ;;
       esac ;;
