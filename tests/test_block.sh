@@ -4,7 +4,7 @@
 # Usage: bash tests/test_block.sh
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PY=python3; command -v python3 >/dev/null 2>&1 || PY=python
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(mktemp -d)"; trap 'kill $S1 $S2 $S3 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0; skip=0
 ok() { pass=$((pass+1)); echo "ok   $1"; }
 bad() { fail=$((fail+1)); echo "FAIL $1"; }
@@ -85,70 +85,88 @@ printf '%s' "$out" | head -4 | grep -q "watch" && printf '%s' "$out" | grep -q "
 bash "$HERE/stillherd" status 2>&1 | grep -q "CPU leases" && ok "stillherd status still prints the status panel" || bad "status panel missing"
 
 # ---- proxy-level: bypass attempts against a real block run ---------------------------------------------------------
+# Local test servers log every request they receive to hits.txt, so "refused" means 403 from the proxy AND the
+# server never saw the request; "allowed" means the request reached the server (or, for names that cannot resolve,
+# the proxy logged it as allowed and tried to connect: 502).
 cat > "$T/srv.py" <<'EOF'
-import http.server, sys
+import http.server, socket, sys
+host, port, hits, fam = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        with open(hits, "a") as f:
+            f.write("%s %s %s\n" % (host, port, self.path))
         if self.path.startswith("/redir"):
-            self.send_response(302); self.send_header("Location", "http://redirect-target.test/landed"); self.end_headers(); return
+            self.send_response(302); self.send_header("Location", "http://redirect-target.test/landed"); self.send_header("Content-Length", "0"); self.end_headers(); return
         self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+class S(http.server.HTTPServer):
+    address_family = socket.AF_INET6 if fam == "6" else socket.AF_INET
+S((host, port), H).serve_forever()
 EOF
-PA="$(freeport)"; PB="$(freeport)"
-"$PY" "$T/srv.py" "$PA" & S1=$!; "$PY" "$T/srv.py" "$PB" & S2=$!
+PA="$(freeport)"; : > "$T/hits.txt"
+"$PY" "$T/srv.py" 127.0.0.1 "$PA" "$T/hits.txt" 4 & S1=$!
+"$PY" "$T/srv.py" 127.0.0.2 "$PA" "$T/hits.txt" 4 2>/dev/null & S2=$!   # same port on another loopback address
+"$PY" "$T/srv.py" ::1 "$PA" "$T/hits.txt" 6 2>/dev/null & S3=$!        # IPv6 loopback, if the machine has it
 sleep 1
+have() { "$PY" -I -c 'import socket,sys
+s=socket.socket(socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET); s.settimeout(2); s.connect((sys.argv[1], int(sys.argv[2])))' "$@" 2>/dev/null; }
+HAVE2=0; have 127.0.0.2 "$PA" && HAVE2=1
+HAVE6=0; have ::1 "$PA" && HAVE6=1
+: > "$T/hits.txt"   # drop the probe connections
 mkdir -p "$T/o"; : > "$T/codes.txt"
 cat > "$T/reqs.sh" <<EOF
 c() { printf '%s %s\n' "\$1" "\$(shift; curl -s -o /dev/null -w '%{http_code}' --max-time 8 "\$@")" >> "$T/codes.txt"; }
-c allowed_port        http://127.0.0.1:$PA/ok
-c port_mismatch       http://port-test.test:9090/ok
-c port_match          http://port-test.test:8080/ok
-c upper_localhost     http://LOCALHOST:$PA/ok
-c trailing_dot        http://localhost.:$PA/ok
-c v6_long_form        "http://[0:0:0:0:0:0:0:1]:$PA/ok"
-c other_loopback      http://127.0.0.2:$PA/ok
-c ip_of_name          http://93.184.216.34/
-c userinfo_refused    http://127.0.0.1:$PA@evil-userinfo.test/
-c userinfo_allowed    http://evil-userinfo2.test@127.0.0.1:$PA/ok
-c hostheader_evil     http://127.0.0.1:$PA/ok -H "Host: evil-hostheader.test"
-c reqline_evil_hdr_ok http://evil-reqline.test/ -H "Host: localhost"
-c tunnel_hdr_evil     --proxytunnel http://127.0.0.1:$PA/ok -H "Host: evil-tunnel.test"
+c allowed_port        http://127.0.0.1:$PA/allowed_port
+c upper_localhost     http://LOCALHOST:$PA/upper_localhost
+c trailing_dot        http://localhost.:$PA/trailing_dot
+c v6_long_form        "http://[0:0:0:0:0:0:0:1]:$PA/v6_long_form"
+c other_loopback      http://127.0.0.2:$PA/other_loopback
+c port_mismatch       http://port-test.test:9090/port_mismatch
+c port_match          http://port-test.test:8080/port_match
+c ip_of_name          http://93.184.216.34/ip_of_name
+c userinfo_refused    http://127.0.0.1:$PA@evil-userinfo.test/userinfo_refused
+c userinfo_allowed    http://evil-userinfo2.test@127.0.0.1:$PA/userinfo_allowed
+c hostheader_evil     http://127.0.0.1:$PA/hostheader_evil -H "Host: evil-hostheader.test"
+c reqline_evil_hdr_ok http://evil-reqline.test/reqline_evil_hdr_ok -H "Host: localhost"
+c tunnel_hdr_evil     --proxytunnel http://127.0.0.1:$PA/tunnel_hdr_evil -H "Host: evil-tunnel.test"
 c redirect            -L http://127.0.0.1:$PA/redir
-c wildcard_ok         http://sub.example-wild.test/
-c wildcard_apex       http://example-wild.test/
-c wildcard_evil       http://evilexample-wild.test/
+c wildcard_ok         http://sub.example-wild.test/wildcard_ok
+c wildcard_apex       http://example-wild.test/wildcard_apex
+c wildcard_evil       http://evilexample-wild.test/wildcard_evil
 exit 3
 EOF
 SILENT_OUT="$T/o" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" block --allow "127.0.0.1:$PA" --allow "*.example-wild.test" --allow "port-test.test:8080" --allow-file "$T/allow.txt" -- bash "$T/reqs.sh" > "$T/block.out" 2>&1; BRC=$?
-kill $S1 $S2 2>/dev/null
 [ $BRC -eq 3 ] && ok "block passes the wrapped command's exit code through (3)" || bad "block rc=$BRC"
 code() { awk -v k="$1" '$1==k{print $2}' "$T/codes.txt"; }
-expect() { [ "$(code "$1")" = "$2" ] && ok "bypass attempt $1: HTTP $2" || bad "bypass attempt $1: got $(code "$1"), want $2"; }
-expect allowed_port 200
-expect port_mismatch 403
-expect upper_localhost 200
-[ "$(code trailing_dot)" != "403" ] && [ -n "$(code trailing_dot)" ] && ok "bypass attempt trailing_dot: not refused (the name resolves differently per OS, so 200 or 502)" || bad "trailing_dot: $(code trailing_dot)"
-expect other_loopback 403
-expect ip_of_name 403
-expect userinfo_refused 403
-expect userinfo_allowed 200
-expect hostheader_evil 403
-expect reqline_evil_hdr_ok 403
-expect tunnel_hdr_evil 403
-expect wildcard_apex 403
-expect wildcard_evil 403
 LOGF="$T/o/silent.log.jsonl"
-rowhas() { "$PY" -I -c 'import json,sys
+reached() { grep -q " /$1\$" "$T/hits.txt"; }
+rowp() { "$PY" -I -c 'import json,sys
 rows=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-host,action=sys.argv[2],sys.argv[3]
-sys.exit(0 if any(r["host"]==host and r["action"]==action for r in rows) else 1)' "$LOGF" "$1" "$2"; }
-rowhas "port-test.test" allowed && rowhas "port-test.test" blocked && ok "host:port allow: the listed port is allowed and another port is refused" || bad "port rows"
-rowhas "::1" allowed && ok "IPv6 long form is logged as ::1 and allowed" || bad "no allowed ::1 row"
-rowhas "evil-hostheader.test" blocked && ok "Host-header mismatch is logged against the refused name" || bad "hostheader row"
-rowhas "evil-reqline.test" blocked && ok "request-line host with an allowed Host header is refused" || bad "reqline row"
-rowhas "redirect-target.test" blocked && rowhas "127.0.0.1" allowed && ok "redirect from an allowed host to a refused host: the second hop is refused" || bad "redirect rows"
-rowhas "sub.example-wild.test" allowed && ok "wildcard star-dot-domain allows a subdomain" || bad "wildcard subdomain row"
+host,path,action=sys.argv[2],"/"+sys.argv[3],sys.argv[4]  # path passed without the leading slash: MSYS would rewrite it
+sys.exit(0 if any(r["host"]==host and r["path"]==path and r["action"]==action for r in rows) else 1)' "$LOGF" "$1" "$2" "$3"; }
+allowed_reached() { [ "$(code "$1")" = 200 ] && reached "$1" && ok "$2: HTTP 200 and the server saw the request" || bad "$2: code $(code "$1"), reached=$(reached "$1" && echo yes || echo no)"; }
+allowed_unresolvable() { [ "$(code "$1")" = 502 ] && rowp "$2" "$1" allowed && ok "$3: allowed by the proxy (logged allowed, upstream cannot resolve: 502)" || bad "$3: code $(code "$1"), row=$(rowp "$2" "$1" allowed && echo yes || echo no)"; }
+refused() { [ "$(code "$1")" = 403 ] && ! reached "$1" && rowp "$2" "$1" blocked && ok "$3: 403 from the proxy, logged blocked, and the server saw nothing" || bad "$3: code $(code "$1"), reached=$(reached "$1" && echo yes || echo no), row=$(rowp "$2" "$1" blocked && echo yes || echo no)"; }
+refused_nolisten() { [ "$(code "$1")" = 403 ] && rowp "$2" "$1" blocked && ok "$3: 403 from the proxy and logged blocked" || bad "$3: code $(code "$1")"; }
+allowed_reached allowed_port "allowed host:port"
+allowed_reached upper_localhost "upper-case LOCALHOST"
+if [ "$(code trailing_dot)" = 200 ]; then reached trailing_dot && rowp localhost trailing_dot allowed && ok "trailing dot on localhost: reached the server, logged as localhost allowed" || bad "trailing_dot 200 but no hit/row"
+else [ "$(code trailing_dot)" = 502 ] && rowp localhost trailing_dot allowed && ok "trailing dot on localhost: logged as localhost allowed (this OS cannot resolve localhost. so 502)" || bad "trailing_dot code $(code trailing_dot)"; fi
+if [ $HAVE6 -eq 1 ]; then allowed_reached v6_long_form "IPv6 long form 0:0:0:0:0:0:0:1"; else skip=$((skip+1)); echo "skip: no IPv6 loopback on this machine (v6_long_form not run); NOT counted as passed"; fi
+rowp "::1" v6_long_form allowed && ok "IPv6 long form is logged as ::1 allowed" || bad "no allowed ::1 row for v6_long_form"
+if [ $HAVE2 -eq 1 ]; then refused other_loopback 127.0.0.2 "127.0.0.2 (not on the default list)"; else refused_nolisten other_loopback 127.0.0.2 "127.0.0.2 (not on the default list)"; fi
+refused_nolisten port_mismatch port-test.test "host:port allow, other port"
+allowed_unresolvable port_match port-test.test "host:port allow, the listed port"
+refused_nolisten ip_of_name 93.184.216.34 "IP literal of a name"
+refused_nolisten userinfo_refused evil-userinfo.test "userinfo trick, real host refused"
+allowed_reached userinfo_allowed "userinfo trick, real host allowed"
+refused hostheader_evil evil-hostheader.test "allowed target with a refused Host header"
+refused_nolisten reqline_evil_hdr_ok evil-reqline.test "refused target with an allowed Host header"
+refused tunnel_hdr_evil evil-tunnel.test "CONNECT tunnel to an allowed host with a refused Host header"
+refused_nolisten wildcard_apex example-wild.test "wildcard apex"
+refused_nolisten wildcard_evil evilexample-wild.test "wildcard look-alike"
+allowed_unresolvable wildcard_ok sub.example-wild.test "wildcard subdomain"
+[ "$(code redirect)" = 403 ] && grep -q " /redir\$" "$T/hits.txt" && rowp redirect-target.test landed blocked && ok "redirect from an allowed host to a refused host: first hop reached the server, second hop 403 and logged blocked" || bad "redirect: code $(code redirect), hits=$(cat "$T/hits.txt" | tr '\n' ';'), landed-row=$(rowp redirect-target.test landed blocked && echo yes || echo no)"
 grep -q '"host": "93.184.216.34".*"action": "allowed"\|"action": "allowed".*"host": "93.184.216.34"' "$LOGF" && bad "IP literal was allowed" || ok "no allowed row for the IP literal of a name"
 
 # ---- output, signed allowlist, verify ----------------------------------------------------------------------------
@@ -208,6 +226,122 @@ out="$(SILENT_OUT="$T/two" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" bloc
 wait $FIRST
 printf '%s' "$out" | grep -q "another silent run is running in this folder" && ls "$T/two"/silent.*.log.jsonl >/dev/null 2>&1 && ls "$T/two"/attestation.*.dsse.json >/dev/null 2>&1 && [ -f "$T/two/attestation.dsse.json" ] && ok "two block runs in one folder: the second writes its own files" || bad "two runs: $out $(ls "$T/two")"
 for f in "$T/two"/attestation*.dsse.json; do bash "$HERE/silent/verify.sh" "$f" "$(keyid "$f")" 2>&1 | grep -q "^OK" || bad "two runs: $f does not verify"; done
+
+
+# ---- proxy liveness: a proxy that dies mid-run must not read as a clean run ---------------------------------------------
+KILL='kill "$SILENT_PROXY_PID" 2>/dev/null; command -v taskkill >/dev/null 2>&1 && taskkill //F //T //PID "$(cat /proc/$SILENT_PROXY_PID/winpid 2>/dev/null)" >/dev/null 2>&1'
+cat > "$T/kill_after_first.sh" <<EOF
+curl -s -o /dev/null --max-time 5 http://127.0.0.1:$PA/live_first
+$KILL
+sleep 2
+curl -s -o /dev/null --max-time 5 --noproxy '*' http://127.0.0.2:$PA/live_direct
+exit 0
+EOF
+cat > "$T/kill_before_any.sh" <<EOF
+$KILL
+sleep 2
+curl -s -o /dev/null --max-time 5 --noproxy '*' http://127.0.0.2:$PA/live_direct2
+exit 0
+EOF
+for k in after_first before_any; do
+  mkdir -p "$T/live_$k"
+  SILENT_OUT="$T/live_$k" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" block -- bash "$T/kill_$k.sh" > "$T/live_$k.out" 2>&1; lrc=$?
+  [ $lrc -eq 9 ] && ok "proxy killed ($k): exit code 9 although the command exited 0" || bad "proxy killed ($k): rc=$lrc"
+  grep -q "the local proxy stopped during the run: traffic after that point was neither blocked nor recorded" "$T/live_$k.out" && ok "proxy killed ($k): loud line printed" || bad "proxy killed ($k): no loud line: $(head -c 400 "$T/live_$k.out")"
+  grep -q "^refused hosts (attempts):" "$T/live_$k.out" && bad "proxy killed ($k): the normal summary table was printed as if complete" || ok "proxy killed ($k): no normal summary table"
+  dec "$T/live_$k/attestation.dsse.json" | "$PY" -I -c 'import json,sys;p=json.loads(sys.stdin.read())["predicate"];sys.exit(0 if p["proxy_alive_whole_run"] is False else 1)' && ok "proxy killed ($k): signed file records proxy_alive_whole_run false" || bad "proxy killed ($k): field not false"
+  LCHK="$(sed -n 's/^check:  //p' "$T/live_$k.out")"
+  lo="$(eval "$LCHK --require-mode silent" 2>&1)"; lvrc=$?
+  [ $lvrc -eq 8 ] && printf '%s' "$lo" | grep -q "proxy was not alive for the whole run" && ok "proxy killed ($k): verify --require-mode silent fails (rc 8)" || bad "proxy killed ($k): verify rc=$lvrc $lo"
+  lo="$(eval "$LCHK" 2>&1)"; lvrc=$?
+  [ $lvrc -eq 0 ] && printf '%s' "$lo" | grep -q "^warning: the local proxy stopped during the run" && ok "proxy killed ($k): verify without the flag prints the warning" || bad "proxy killed ($k): plain verify rc=$lvrc $lo"
+done
+if [ $HAVE2 -eq 1 ]; then reached live_direct && ok "after the proxy died the direct request did reach the server (neither blocked nor recorded, and flagged)" || bad "direct request did not arrive (test premise)"; fi
+# watch mode too
+mkdir -p "$T/live_watch"
+SILENT_OUT="$T/live_watch" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" watch bash "$T/kill_after_first.sh" > "$T/live_watch.out" 2>&1; lrc=$?
+[ $lrc -eq 9 ] && grep -q "the local proxy stopped during the run" "$T/live_watch.out" && ! grep -q "^| host " "$T/live_watch.out" && dec "$T/live_watch/watch.attestation.dsse.json" | "$PY" -I -c 'import json,sys;p=json.loads(sys.stdin.read())["predicate"];sys.exit(0 if p["proxy_alive_whole_run"] is False else 1)' && ok "watch: proxy killed mid-run gives rc 9, loud line, no host table, field false" || bad "watch kill: rc=$lrc $(head -c 400 "$T/live_watch.out")"
+# a normal run records true, and prints the liveness line
+"$PY" -I -c 'import json,sys;p=json.load(open(sys.argv[1]))["predicate"];sys.exit(0 if p["proxy_alive_whole_run"] is True else 1)' "$T/o/payload.json" 2>/dev/null || dec "$T/o/attestation.dsse.json" > "$T/o/payload.json"
+"$PY" -I -c 'import json,sys;p=json.load(open(sys.argv[1]))["predicate"];sys.exit(0 if p["proxy_alive_whole_run"] is True else 1)' "$T/o/payload.json" && ok "normal run: proxy_alive_whole_run is true" || bad "normal run field not true"
+bash "$HERE/silent/verify.sh" "$T/o/attestation.dsse.json" "$(keyid "$T/o/attestation.dsse.json")" 2>&1 | grep -q "^proxy liveness: alive for the whole run" && ok "verify prints: proxy liveness: alive for the whole run" || bad "liveness line missing for a normal run"
+# an older file without the field still verifies and says so
+"$PY" -c 'import json,base64,sys
+sys.path.insert(0,sys.argv[2]); from dsse import make_envelope, load_key
+d=json.load(open(sys.argv[1])); st=json.loads(base64.b64decode(d["payload"])); st["predicate"].pop("proxy_alive_whole_run",None)
+json.dump(make_envelope(st,load_key()),open(sys.argv[3],"w"))' "$T/o/attestation.dsse.json" "$HERE/silent" "$T/o/old.dsse.json" 2>/dev/null
+if [ -f "$T/o/old.dsse.json" ]; then
+  cp "$T/o/silent.log.jsonl" "$T/o/silent.log.jsonl.keep"
+  lo="$(bash "$HERE/silent/verify.sh" "$T/o/old.dsse.json" "$(keyid "$T/o/old.dsse.json")" --require-mode silent 2>&1)"
+  printf '%s' "$lo" | grep -q "^proxy liveness: not recorded" && printf '%s' "$lo" | grep -q "^OK" && ok "older file without the field still verifies and prints: proxy liveness: not recorded" || bad "older fixture: $lo"
+else skip=$((skip+1)); echo "skip: older-file fixture could not be built; NOT counted as passed"; fi
+
+# ---- B4: ways the run can go wrong before or during start-up: no signed file that reads as a normal run ---------------
+none_signed() { ! ls "$1"/attestation*.dsse.json "$1"/watch*.dsse.json >/dev/null 2>&1; }
+mkdir -p "$T/mm"; :
+mkdir -p "$T/pybin"; printf '#!/bin/sh
+exec "%s" "$@"
+' "$(command -v "$PY")" > "$T/pybin/python3"; chmod +x "$T/pybin/python3"; PYDIR="$T/pybin"  # python only, no mitmdump beside it
+out="$(env HOME="$T/fh" PATH="/usr/bin:/bin:$PYDIR" SILENT_OUT="$T/mm" bash "$HERE/stillherd" block -- touch "$T/ran_mm" 2>&1)"; rc=$?
+[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "missing: mitmdump" && [ ! -f "$T/ran_mm" ] && none_signed "$T/mm" && ok "mitmdump missing from PATH: rc 1, install line, command not run, nothing signed" || bad "mitmdump missing: rc=$rc ran=$([ -f "$T/ran_mm" ] && echo yes || echo no) $out"
+# every port in the fallthrough range occupied
+BASEP="$(freeport)"; mkdir -p "$T/pp"
+"$PY" -I -c 'import socket,sys,time
+base=int(sys.argv[1]); socks=[]
+for p in range(base, base+60):
+    s=socket.socket()
+    try: s.bind(("127.0.0.1", p)); s.listen(1); socks.append(s)
+    except OSError: pass
+time.sleep(40)' "$BASEP" & HOLD=$!
+sleep 2
+out="$(SILENT_OUT="$T/pp" SILENT_PORT="$BASEP" bash "$HERE/stillherd" block -- touch "$T/ran_pp" 2>&1)"; rc=$?
+kill $HOLD 2>/dev/null
+[ $rc -eq 1 ] && printf '%s' "$out" | grep -q "no free port from $BASEP" && [ ! -f "$T/ran_pp" ] && none_signed "$T/pp" && ok "every port in the range occupied: rc 1, clear message, command not run, nothing signed" || bad "ports occupied: rc=$rc $out"
+# broken and missing addon (a copy of the tool with block_addon.py damaged)
+mkdir -p "$T/cp/silent" "$T/cp/egress"; cp "$HERE/stillherd" "$T/cp/"; cp "$HERE"/silent/*.py "$HERE"/silent/*.sh "$T/cp/silent/"; cp "$HERE"/egress/*.py "$T/cp/egress/"
+printf 'def broken(:\n' > "$T/cp/silent/block_addon.py"
+mkdir -p "$T/ba"
+out="$(SILENT_OUT="$T/ba" SILENT_PORT="$(freeport)" bash "$T/cp/stillherd" block -- touch "$T/ran_ba" 2>&1)"; rc=$?
+[ $rc -ne 0 ] && [ ! -f "$T/ran_ba" ] && none_signed "$T/ba" && printf '%s' "$out" | grep -q "exited at startup\|did not become ready" && ok "broken addon: refused before the command runs, nothing signed" || bad "broken addon: rc=$rc ran=$([ -f "$T/ran_ba" ] && echo yes || echo no) $out"
+mv "$T/cp/silent/block_addon.py" "$T/cp/silent/block_addon.moved"
+out="$(SILENT_OUT="$T/ba" SILENT_PORT="$(freeport)" bash "$T/cp/stillherd" block -- touch "$T/ran_ba2" 2>&1)"; rc=$?
+[ $rc -ne 0 ] && [ ! -f "$T/ran_ba2" ] && none_signed "$T/ba" && ok "missing addon file: refused before the command runs, nothing signed" || bad "missing addon: rc=$rc ran=$([ -f "$T/ran_ba2" ] && echo yes || echo no) $out"
+# interrupts (POSIX process groups)
+mkdir -p "$T/int1"
+"$PY" -I - "$HERE" "$T/int1" "$(freeport)" "$T/ran_int1" > "$T/int1.out" 2>&1 <<'EOF'
+import os, signal, socket, subprocess, sys, time
+here, out, port, ran = sys.argv[1:5]
+if os.name == "nt":
+    print("SKIP-NT"); sys.exit(0)
+env = dict(os.environ, SILENT_OUT=out, SILENT_PORT=port)
+p = subprocess.Popen(["bash", here + "/stillherd", "block", "--", "touch", ran], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, start_new_session=True)
+time.sleep(1.0)
+os.killpg(p.pid, signal.SIGINT)
+try: o = p.communicate(timeout=25)[0]
+except Exception as e: os.killpg(p.pid, signal.SIGKILL); o = "HUNG %r" % e
+time.sleep(1.5)
+s = socket.socket(); s.settimeout(1)
+try: s.connect(("127.0.0.1", int(port))); left = "PROXY-STILL-LISTENING"
+except OSError: left = "port-free"
+print(o[-300:]); print("rc", p.returncode, left, "ran" if os.path.exists(ran) else "not-run")
+EOF
+if grep -q "SKIP-NT" "$T/int1.out"; then skip=$((skip+1)); echo "skip: interrupt tests need POSIX process groups (run in the Linux stranger rounds); NOT counted as passed"
+else
+  grep -qE "^rc (130|1|2|-2) port-free not-run" "$T/int1.out" && none_signed "$T/int1" && ok "interrupt during proxy start-up: command not run, proxy gone, nothing signed" || bad "interrupt at start-up: $(tail -c 300 "$T/int1.out") signed=$(ls "$T/int1")"
+  dec "$T/cc/attestation.dsse.json" | "$PY" -I -c 'import json,sys;p=json.loads(sys.stdin.read())["predicate"];sys.exit(0 if p["exit_code"]==130 else 1)' && ok "interrupt during the command: the signed file records exit_code 130 (not a normal run)" || bad "ctrl-c exit_code not 130"
+fi
+
+# ---- PowerShell argument fidelity (5.1 and 7): embedded quotes, spaces, empty, metacharacters -------------------------
+printf '%s\n' 'for a in "$@"; do printf "[%s]\n" "$a"; done > "$ARGS_OUT"' > "$T/args.sh"
+for psx in powershell.exe pwsh; do
+  if command -v "$psx" >/dev/null 2>&1 && [ -f "$HERE/stillherd.ps1" ]; then
+    PSW="$(cygpath -w "$HERE/stillherd.ps1" 2>/dev/null || echo "$HERE/stillherd.ps1")"; mkdir -p "$T/psq"; : > "$T/args.out"
+    ARGS_OUT="$(cygpath -m "$T/args.out" 2>/dev/null || echo "$T/args.out")" SILENT_OUT="$T/psq" SILENT_PORT="$(freeport)" "$psx" -NoProfile -ExecutionPolicy Bypass -File "$PSW" block -- bash "$(cygpath -m "$T/args.sh" 2>/dev/null || echo "$T/args.sh")" 'q"uote' 'a b' '' 'semi;colon' '$HOME' >/dev/null 2>&1
+    printf '[q"uote]\n[a b]\n[]\n[semi;colon]\n[$HOME]\n' > "$T/args.want"
+    cmp -s "$T/args.out" "$T/args.want" && ok "stillherd.ps1 under $psx: arguments with a double quote, a space, an empty string and metacharacters arrive unchanged" || bad "ps1 args under $psx: $(tr '\n' ' ' < "$T/args.out")"
+  else skip=$((skip+1)); echo "skip: no $psx on this machine; NOT counted as passed"; fi
+done
+kill $S1 $S2 $S3 2>/dev/null
 
 # ---- PowerShell entry point: block, with PowerShell swallowing the first -- -----------------------------------------
 if command -v powershell.exe >/dev/null 2>&1 && [ -f "$HERE/stillherd.ps1" ]; then
