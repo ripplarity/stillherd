@@ -117,6 +117,8 @@ What each law means in practice: kill process trees leaves first, never a bare p
 
 An attestation is a signed statement: a DSSE envelope over an in-toto Statement v1. `silent/verify.sh` checks the ed25519 signature and the subject log hash, and it trusts only a key whose keyid matches the pin. That pin is either the maintainer keyid published in [silent/README.md](silent/README.md) or one you pass as the second argument.
 
+**What a signed file does and does not show.** It records what the local proxy saw and refused during one run, signed with an unencrypted key kept in your home folder (`~/.stillherd/silent_ed25519.pem`). Anything running as you can read that key, the wrapped command included, so a signed file is a record of a run you trust to have gone through the tool. It is not evidence against a program that sets out to deceive you. Programs that ignore proxy settings, or that use protocols other than HTTP and HTTPS, are not blocked; they are only flagged when nothing at all reaches the proxy. Host names are matched as written and never resolved. If the proxy stops during a run, the run exits with code 9 and the file records `proxy_alive_whole_run: false`; pass `--require-mode silent` to `verify.sh` to reject such a file (without that flag it still verifies, with a warning). A proxy that stalls without stopping is recorded as alive.
+
 <details>
 <summary><b>Format details</b></summary>
 
