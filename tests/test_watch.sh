@@ -22,7 +22,7 @@ if [ $HAVE_NET -eq 1 ]; then
   printf '%s\n' "$out" | grep -E '^observed: 1 external host\(s\), [1-9][0-9]* request\(s\), [0-9]+ bytes out$' >/dev/null && ok "(a) observed: summary line" || bad "(a) observed line: $out"
   printf '%s' "$out" | grep -q "attempts=" && bad "(a) misleading attempts= line printed in observe mode"
   SILENT_PORT="$(freeport)" out2="$(bash "$HERE/stillherd" watch curl -s https://example.com 2>&1)"
-  case "$out2" in *"TLS handshake(s) failed"*) printf '%s' "$out2" | grep -q 'hint: .*--cacert "$SSL_CERT_FILE".*--ssl-no-revoke' && ok "(a) TLS-failure hint printed with the fixes" || bad "(a) hint missing: $out2" ;; *) echo "info: this curl trusted the proxy CA (no TLS failure to hint on)" ;; esac
+  case "$out2" in *"TLS handshake(s) failed"*) printf '%s' "$out2" | tr -d '\n' | grep -q 'hint: .*--cacert "$SSL_CERT_FILE".*--ssl-no-revoke' && ok "(a) TLS-failure hint printed with the fixes" || bad "(a) hint missing: $out2" ;; *) echo "info: this curl trusted the proxy CA (no TLS failure to hint on)" ;; esac
   cp "$T/watch.requests.jsonl" "$T/a.jsonl"; cp "$T/watch.attestation.dsse.json" "$T/a.dsse.json" 2>/dev/null
 else
   skip=$((skip+1)); echo "skip (a): no network to example.com; a local HTTPS server would be loopback, which the table hides by design"
@@ -159,6 +159,22 @@ sleep 4
 out="$(SILENT_OUT="$T/two" SILENT_PORT="$(freeport)" bash "$HERE/stillherd" watch true 2>&1)"
 wait $FIRST
 printf '%s' "$out" | grep -q "another watch is running in this folder" && ls "$T/two"/watch.*.requests.jsonl >/dev/null 2>&1 && [ -f "$T/two/watch.requests.jsonl" ] && ok "S two watches in one folder: second writes watch.<pid>.* files" || bad "S two runs: $out $(ls "$T/two")"
+
+# S: output stays readable at 80 columns (table, TLS note, hint, no-traffic note; paths are the only long lines)
+"$PY" -I -c 'import sys
+sys.path.insert(0, sys.argv[1] + "/egress")
+from watch_summary import table
+rows = [{"host": "a-long-subdomain.example-telemetry.com", "path": "/x", "method": "CONNECT-TLS-FAILED", "bytes": 0}]
+for t in (table(rows), table([])):
+    bad = [l for l in t.split("\n") if len(l) > 80]
+    sys.exit(1 if bad else 0) if bad else None' "$HERE" && ok "S table, TLS hint and no-traffic note fit in 80 columns" || bad "S a table line is longer than 80 columns"
+# S: the PowerShell entry point runs the bash CLI through Git for Windows and passes the exit code through
+if command -v powershell.exe >/dev/null 2>&1 && [ -f "$HERE/stillherd.ps1" ]; then
+  PSW="$(cygpath -w "$HERE/stillherd.ps1" 2>/dev/null || echo "$HERE/stillherd.ps1")"
+  out="$(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSW" watch --install-deps 2>&1 | tr -d '\r')"; rc=$?
+  printf '%s' "$out" | grep -q "dependency check" && ok "S stillherd.ps1 runs through Git Bash (watch --install-deps)" || bad "S stillherd.ps1: $out"
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSW" watch bash -c 'exit 5' >/dev/null 2>&1; [ $? -eq 5 ] && ok "S stillherd.ps1 passes the wrapped exit code through" || bad "S stillherd.ps1 exit code"
+else skip=$((skip+1)); echo "skip S: no powershell.exe on this machine (stillherd.ps1 not run); NOT counted as passed"; fi
 
 # failure messages
 out="$(env PATH=/nonexistent HOME=/nonexistent SILENT_MODE=observe "$BASH" "$HERE/silent/silent.sh" true 2>&1)"; rc=$?

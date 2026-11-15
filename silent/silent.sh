@@ -73,10 +73,16 @@ sleep 1
 stop_proxy
 if [ "$MODE" = observe ]; then
   echo; "$PY" "$HERE/../egress/watch_summary.py" "$(native "$LOG")"; echo
-  SILENT_MODE=observe "$PY" "$HERE/attest.py" "$(native "$LOG")" "$(native "$ATT")" "$STARTED" "$ENDED" "$RC" "$ALLOW" -- "$@" \
-    || echo "watch: attestation not written (is the 'cryptography' package installed?); the log and table above are still valid" >&2
-  echo "log: $LOG"
+  AOUT="$(SILENT_MODE=observe "$PY" "$HERE/attest.py" "$(native "$LOG")" "$(native "$ATT")" "$STARTED" "$ENDED" "$RC" "$ALLOW" -- "$@")" \
+    || echo "watch: attestation not written (python 'cryptography' is missing; see: bash stillherd watch --install-deps). The log and table above are still valid." >&2
+  printf '%s\n' "$AOUT" | grep -v '^full keyid:'
+  KID="$(printf '%s\n' "$AOUT" | sed -n 's/^full keyid: //p')"
+  [ -n "$KID" ] && echo "check:  bash \"$HERE/verify.sh\" \"$ATT\" $KID"
+  echo "log:    $LOG"
   exit $RC
 fi
-"$PY" "$HERE/attest.py" "$(native "$LOG")" "$(native "$ATT")" "$STARTED" "$ENDED" "$RC" "$ALLOW" -- "$@" || exit 1
+AOUT="$("$PY" "$HERE/attest.py" "$(native "$LOG")" "$(native "$ATT")" "$STARTED" "$ENDED" "$RC" "$ALLOW" -- "$@")" || exit 1
+printf '%s\n' "$AOUT" | grep -v '^full keyid:'
+KID="$(printf '%s\n' "$AOUT" | sed -n 's/^full keyid: //p')"
+[ -n "$KID" ] && echo "check:  bash \"$HERE/verify.sh\" \"$ATT\" $KID"
 exit $RC

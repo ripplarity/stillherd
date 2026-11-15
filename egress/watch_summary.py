@@ -56,7 +56,11 @@ def summarize(rows):
 
 def table(rows):
     if not rows:
-        return "no traffic reached the proxy: the command may ignore proxy settings"
+        return (
+            "no traffic reached the proxy: the command may ignore proxy settings\n"
+            "(clients that ignore HTTP_PROXY / HTTPS_PROXY, e.g. some Go, Java and\n"
+            "Node programs, are not seen by this tool)"
+        )
     s = summarize(rows)
     local = sum(1 for r in rows if is_local(r["host"]))
     if not s:
@@ -69,12 +73,15 @@ def table(rows):
     failed = sum(e["tls_failed"] for e in s)
     if failed:
         out.append(
-            f"\n{failed} TLS handshake(s) failed (the client does not trust the proxy CA): those rows show the host only."
+            f"\n{failed} TLS handshake(s) failed: the client does not trust the proxy CA,\n"
+            "so those rows show the host only."
         )
         out.append(
-            "hint: watch exports SSL_CERT_FILE, REQUESTS_CA_BUNDLE, CURL_CA_BUNDLE and NODE_EXTRA_CA_CERTS (the proxy CA) and HTTP(S)_PROXY. "
-            'Fix 1: curl --cacert "$SSL_CERT_FILE" ... (Windows schannel curl ignores CURL_CA_BUNDLE). '
-            "Fix 2: on schannel also add --ssl-no-revoke, or use a curl built with OpenSSL. Verification stays on."
+            "hint: watch exports the proxy CA as SSL_CERT_FILE, REQUESTS_CA_BUNDLE,\n"
+            "      CURL_CA_BUNDLE and NODE_EXTRA_CA_CERTS. Make the client use it:\n"
+            '      curl --cacert "$SSL_CERT_FILE" ...   (verification stays on)\n'
+            "      Windows curl (schannel) also needs --ssl-no-revoke, or use a curl\n"
+            "      built with OpenSSL."
         )
     if local:
         out.append(f"{local} local request(s) not listed.")

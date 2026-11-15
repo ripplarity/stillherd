@@ -112,4 +112,4 @@ else:
     print(
         f"attestation: {out} attempts={len(attempts)} external_bytes_sent={forwarded_external} keyid={_kid}"
     )
-print(f"check it with your own key: bash silent/verify.sh {os.path.basename(out)} {_kidfull}")
+print(f"full keyid: {_kidfull}")

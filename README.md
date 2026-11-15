@@ -50,8 +50,10 @@
 ## 1. Sixty seconds
 
 ```bash
-git clone https://github.com/ripplarity/stillherd.git && cd stillherd
+git clone https://github.com/ripplarity/stillherd.git
+cd stillherd
 bash stillherd watch --install-deps                # checks python3 and mitmproxy; prints (never runs) the install commands for your OS
+.\stillherd.ps1 watch curl.exe -s https://example.com   # Windows PowerShell: the same, through Git for Windows
 bash stillherd watch curl -s https://example.com   # blocks nothing: host table, watch.requests.jsonl, signed watch.attestation.dsse.json (tests/test_watch.sh)
 bash install.sh /path/to/your/project              # hooks + the stillherd CLI into .claude/
 /path/to/your/project/.claude/bin/stillherd status # leases, ledger, orphans, claims on one screen
